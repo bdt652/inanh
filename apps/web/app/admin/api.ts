@@ -414,12 +414,42 @@ export type GeneratePostResult = {
   validation_checks?: string[];
 };
 
+type GeneratePostJob = {
+  id: string;
+  status: "pending" | "running" | "succeeded" | "failed";
+  result?: GeneratePostResult | null;
+  error?: string | null;
+};
+
 export async function generatePostByAi(token: string, payload: GeneratePostPayload): Promise<GeneratePostResult> {
-  return request<GeneratePostResult>("/admin/ai/generate-post", {
+  // Submit only once: retrying a POST can duplicate billable image generation.
+  let job: GeneratePostJob;
+  try {
+    job = await request<GeneratePostJob>("/admin/ai/post-jobs", {
     method: "POST",
     token,
     body: payload,
-  });
+    });
+  } catch (error) {
+    if (error instanceof TypeError) {
+      throw new Error("Mất kết nối khi gửi yêu cầu. Chưa xác định tác vụ đã được tạo hay chưa; không bấm tạo lại ngay.");
+    }
+    throw error;
+  }
+  let readFailures = 0;
+  for (let attempt = 0; attempt < 150; attempt++) {
+    if (job.status === "succeeded" && job.result) return job.result;
+    if (job.status === "failed") throw new Error(job.error || "Tạo bài thất bại. Chưa xuất bản bài viết.");
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    try {
+      job = await request<GeneratePostJob>(`/admin/ai/post-jobs/${encodeURIComponent(job.id)}`, { token });
+      readFailures = 0;
+    } catch (error) {
+      if (error instanceof TypeError && ++readFailures <= 3) continue;
+      throw new Error(`Không đọc được trạng thái tác vụ ${job.id}. Tác vụ có thể vẫn chạy; không tạo lại ngay. ${error instanceof Error ? error.message : ""}`);
+    }
+  }
+  throw new Error(`Chưa nhận được kết quả tác vụ ${job.id}. Không tạo lại ngay để tránh phát sinh phí trùng.`);
 }
 
 // ── Reviews ──────────────────────────────────────────────────────────────────

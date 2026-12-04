@@ -557,7 +557,7 @@ export default function AdminPostsPage() {
         open={aiOpen}
         onClose={handleCloseAi}
         title="Tạo bài viết bằng AI"
-        description="AI tạo nội dung, SEO và ảnh minh họa mới (ảnh trả phí theo Vertex). Kết quả chỉ điền vào biểu mẫu để bạn xem lại, chưa lưu hay xuất bản."
+        description="AI tạo nội dung, SEO và ảnh minh họa mới qua 9router (có thể phát sinh phí theo nhà cung cấp). Kết quả chỉ điền vào biểu mẫu để bạn xem lại, chưa lưu hay xuất bản."
         footer={
           <div className="flex justify-end gap-2">
             <button type="button" onClick={handleCloseAi} disabled={aiGenerating} className="rounded-xl border border-stone-300 px-4 py-2 text-sm disabled:opacity-50">

@@ -9,6 +9,49 @@ import ts from "typescript";
 const require = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, "..");
 const source = fs.readFileSync(path.join(root, "app/admin/tin-tuc/page.tsx"), "utf8");
+function apiHarness(responses) {
+  const calls = [];
+  const exports = {};
+  const code = ts.transpileModule(fs.readFileSync(path.join(root, "app/admin/api.ts"), "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  }).outputText;
+  vm.runInNewContext(code, { exports, Error, TypeError, setTimeout: (fn) => fn(),
+    require: () => ({ resolveApiBase: () => "https://api.test" }),
+    fetch: async (url, options) => {
+      calls.push({ url, options });
+      const next = responses.shift();
+      if (next instanceof Error) throw next;
+      assert.ok(next, "unexpected API request");
+      return { ok: true, json: async () => next };
+    },
+  });
+  return { calls, generate: exports.generatePostByAi };
+}
+
+test("AI API submits once and polls job until complete", async () => {
+  const result = { post: { title: "Draft", is_published: false }, image_count: 4 };
+  const h = apiHarness([{ id: "job-1", status: "pending" }, { id: "job-1", status: "running" },
+    { id: "job-1", status: "succeeded", result }]);
+  assert.deepEqual(await h.generate("token", { topic: "Canvas" }), result);
+  assert.equal(h.calls.filter((c) => c.options.method === "POST").length, 1);
+  assert.match(h.calls[0].url, /\/post-jobs$/);
+  assert.match(h.calls[1].url, /\/post-jobs\/job-1$/);
+});
+
+test("AI API surfaces failed job without another billable submission", async () => {
+  const h = apiHarness([{ id: "job-2", status: "pending" },
+    { id: "job-2", status: "failed", error: "Image generation failed" }]);
+  await assert.rejects(h.generate("token", { topic: "Canvas" }), /Image generation failed/);
+  assert.equal(h.calls.filter((c) => c.options.method === "POST").length, 1);
+});
+
+test("AI API retries only status reads after transient network failure", async () => {
+  const h = apiHarness([{ id: "job-3", status: "pending" }, new TypeError("Failed to fetch"),
+    { id: "job-3", status: "succeeded", result: { post: { title: "Recovered" } } }]);
+  assert.equal((await h.generate("token", { topic: "Canvas" })).post.title, "Recovered");
+  assert.equal(h.calls.filter((c) => c.options.method === "POST").length, 1);
+});
+
 function harness(generate) {
   const states = [];
   let cursor = 0;

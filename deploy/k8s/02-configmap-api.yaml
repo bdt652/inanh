@@ -10,7 +10,8 @@ data:
   R2_BUCKET_NAME: "homelab"
   MEDIA_PUBLIC_BASE_URL: "https://inanh24h.com/media"
 
-  AI_MODEL: "cc/agentgw.cloud"
+  AI_MODEL: "cx/gpt-6.1-sol"
+  AI_IMAGE_MODEL: "cx/gpt-image-2.5"
   AI_BASE_URL: "http://192.168.110.104:20128/v1"
   PHONE_OTP_DEBUG: "false"
   PHONE_OTP_TTL_SECONDS: "300"

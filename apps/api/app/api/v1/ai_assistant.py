@@ -6,13 +6,14 @@ import html
 import json
 import re
 import unicodedata
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from html.parser import HTMLParser
 from typing import Any
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from openai import AsyncOpenAI
 from pydantic import BaseModel, Field, ValidationError
@@ -576,6 +577,100 @@ class GeneratePostResponse(BaseModel):
     validation_checks: list[str] = Field(default_factory=list)
 
 
+# In-process execution, not a durable queue: restarts can abandon pending jobs.
+# Polling reconciles those jobs after ten minutes; there are no automatic retries.
+POST_JOB_TOTAL_TIMEOUT_SECONDS = 240.0
+_post_job_semaphore = asyncio.Semaphore(2)
+
+
+class PostJobResponse(BaseModel):
+    id: str
+    status: str
+    result: GeneratePostResponse | None = None
+    error: str | None = None
+
+
+class PostJobAccepted(BaseModel):
+    id: str
+    status: str
+
+
+async def _run_post_job(job_id: str, payload: GeneratePostRequest, db: AsyncIOMotorDatabase) -> None:
+    collection = db["ai_post_jobs"]
+    try:
+        # Include semaphore wait in the total cap; queued work cannot wait forever.
+        async with asyncio.timeout(POST_JOB_TOTAL_TIMEOUT_SECONDS):
+            async with _post_job_semaphore:
+                claimed = await collection.update_one(
+                    {"_id": job_id, "status": "pending"},
+                    {"$set": {"status": "running", "updated_at": datetime.now(UTC)}},
+                )
+                if not claimed.matched_count:
+                    return
+                result = await _generate_post_draft(payload, text_timeout=90.0, image_timeout=120.0)
+                await collection.update_one(
+                    {"_id": job_id, "status": "running"},
+                    {"$set": {"status": "succeeded", "result": result.model_dump(), "updated_at": datetime.now(UTC)}},
+                )
+    except Exception as exc:
+        # Never serialize arbitrary provider/HTTP exception details, URLs or secrets.
+        error = (
+            "AI article generation timed out. Please retry; no article was published."
+            if isinstance(exc, TimeoutError) else
+            "AI article generation failed. Please retry or check AI provider/storage configuration. No article was published."
+        )
+        await collection.update_one(
+            {"_id": job_id, "status": {"$in": ["pending", "running"]}},
+            {"$set": {"status": "failed", "error": error, "updated_at": datetime.now(UTC)}},
+        )
+
+
+@router.post("/post-jobs", response_model=PostJobAccepted, status_code=202)
+async def create_post_job(
+    payload: GeneratePostRequest,
+    background_tasks: BackgroundTasks,
+    db: AsyncIOMotorDatabase = Depends(get_db),
+    current_admin: str = Depends(require_admin),
+) -> PostJobAccepted:
+    if not settings.ai_api_key:
+        raise HTTPException(503, "AI service is not configured (missing ai_api_key).")
+    collection = db["ai_post_jobs"]
+    # Best-effort admission control, not an atomic/global concurrency guarantee.
+    active = await collection.find({"owner": current_admin, "status": {"$in": ["pending", "running"]}}).to_list(length=2)
+    if len(active) >= 2:
+        raise HTTPException(429, "Two article jobs are already active. Please wait or poll their status.")
+    job_id = str(uuid4())
+    now = datetime.now(UTC)
+    await collection.insert_one({
+        "_id": job_id, "owner": current_admin, "status": "pending",
+        "created_at": now, "updated_at": now, "expires_at": now + timedelta(hours=24),
+    })
+    background_tasks.add_task(_run_post_job, job_id, payload, db)
+    return PostJobAccepted(id=job_id, status="pending")
+
+
+@router.get("/post-jobs/{job_id}", response_model=PostJobResponse)
+async def get_post_job(
+    job_id: str,
+    db: AsyncIOMotorDatabase = Depends(get_db),
+    current_admin: str = Depends(require_admin),
+) -> PostJobResponse:
+    collection = db["ai_post_jobs"]
+    query = {"_id": job_id, "owner": current_admin}
+    job = await collection.find_one(query)
+    now = datetime.now(UTC)
+    # Motor's default codec returns naive UTC datetimes.
+    if not job or job["expires_at"].replace(tzinfo=UTC) <= now:
+        raise HTTPException(404, "Article job not found or expired.")
+    if job["status"] in {"pending", "running"} and job["created_at"].replace(tzinfo=UTC) < now - timedelta(minutes=10):
+        await collection.update_one(
+            {**query, "status": {"$in": ["pending", "running"]}},
+            {"$set": {"status": "failed", "error": "Article job was interrupted or expired. Please submit a new job.", "updated_at": now}},
+        )
+        job = await collection.find_one(query)
+    return PostJobResponse(id=job_id, status=job["status"], result=job.get("result"), error=job.get("error"))
+
+
 @router.post("/generate-post", response_model=GeneratePostResponse)
 async def generate_post(
     payload: GeneratePostRequest,
@@ -596,15 +691,19 @@ async def generate_post(
         ) from exc
 
 
-async def _generate_post_draft(payload: GeneratePostRequest) -> GeneratePostResponse:
+async def _generate_post_draft(
+    payload: GeneratePostRequest, *, text_timeout: float | None = None, image_timeout: float | None = None,
+) -> GeneratePostResponse:
+    text_timeout = TEXT_TIMEOUT_SECONDS if text_timeout is None else text_timeout
+    image_timeout = POST_IMAGE_TIMEOUT_SECONDS if image_timeout is None else image_timeout
     keywords = ", ".join(payload.keywords) if payload.keywords else "in ảnh, hướng dẫn, khổ ảnh"
     user_prompt = article_prompt(
         payload.topic, keywords, payload.tone, payload.instructions, payload.inline_image_count,
     )
     try:
-        # Disable SDK retries for this synchronous, proxy-bounded request only.
-        client = _make_client().with_options(max_retries=0, timeout=TEXT_TIMEOUT_SECONDS)
-        async with asyncio.timeout(TEXT_TIMEOUT_SECONDS):
+        # Both flows are bounded and must not multiply provider spending via retries.
+        client = _make_client().with_options(max_retries=0, timeout=text_timeout)
+        async with asyncio.timeout(text_timeout):
             response = await client.chat.completions.create(
                 model=settings.ai_model,
                 messages=[
@@ -634,7 +733,7 @@ async def _generate_post_draft(payload: GeneratePostRequest) -> GeneratePostResp
     try:
         urls = await required_images(
             article, _generate_image_via_vertex, _safe_image_url,
-            COVER_IMAGE_SIZE, INLINE_IMAGE_SIZE, POST_IMAGE_TIMEOUT_SECONDS,
+            COVER_IMAGE_SIZE, INLINE_IMAGE_SIZE, image_timeout,
         )
     except Exception as exc:
         raise HTTPException(
