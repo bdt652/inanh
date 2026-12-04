@@ -11,7 +11,7 @@ data:
   MEDIA_PUBLIC_BASE_URL: "https://inanh24h.com/media"
 
   AI_MODEL: "cc/agentgw.cloud"
-  AI_BASE_URL: "http://192.168.110.106:20128/v1"
+  AI_BASE_URL: "http://192.168.110.104:20128/v1"
   PHONE_OTP_DEBUG: "false"
   PHONE_OTP_TTL_SECONDS: "300"
   UPLOAD_MIN_FILES: "1"
