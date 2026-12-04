@@ -67,8 +67,12 @@ export default function AdminPostsPage() {
   const [aiTopic, setAiTopic] = useState("");
   const [aiKeywords, setAiKeywords] = useState("");
   const [aiTone, setAiTone] = useState("thân thiện");
+  const [aiInstructions, setAiInstructions] = useState("");
+  const [aiInlineImageCount, setAiInlineImageCount] = useState(3);
   const [aiGenerating, setAiGenerating] = useState(false);
   const [aiError, setAiError] = useState("");
+  const [aiValidationChecks, setAiValidationChecks] = useState<string[] | null>(null);
+  const aiGeneratingRef = useRef(false);
 
   useEffect(() => {
     if (!token) return;
@@ -82,6 +86,7 @@ export default function AdminPostsPage() {
 
   const resetModal = () => {
     setForm(EMPTY_FORM);
+    setAiValidationChecks(null);
     setEditingId(null);
     setModalOpen(false);
   };
@@ -89,6 +94,7 @@ export default function AdminPostsPage() {
   const handleOpenCreate = () => {
     setError("");
     setNotice("");
+    setAiValidationChecks(null);
     setForm(EMPTY_FORM);
     setEditingId(null);
     setModalOpen(true);
@@ -97,6 +103,7 @@ export default function AdminPostsPage() {
   const handleOpenEdit = (post: PostRecord) => {
     setError("");
     setNotice("");
+    setAiValidationChecks(null);
     setEditingId(post.id);
     setForm({
       slug: post.slug,
@@ -171,14 +178,35 @@ export default function AdminPostsPage() {
     }
   };
 
+  const handleOpenAi = () => {
+    if (aiGeneratingRef.current) return;
+    setError("");
+    setNotice("");
+    setAiError("");
+    setAiValidationChecks(null);
+    setAiOpen(true);
+  };
+
+  const handleCloseAi = () => {
+    if (!aiGeneratingRef.current) setAiOpen(false);
+  };
+
   const handleGenerateAi = async () => {
-    if (!token) return;
+    if (!token || aiGeneratingRef.current) return;
+    setError("");
+    setNotice("");
+    setAiError("");
+    setAiValidationChecks(null);
     if (!aiTopic.trim()) {
       setAiError("Vui lòng nhập chủ đề bài viết.");
       return;
     }
+    if (aiInstructions.length > 6000 || !Number.isInteger(aiInlineImageCount) || aiInlineImageCount < 1 || aiInlineImageCount > 4) {
+      setAiError("Hướng dẫn tối đa 6000 ký tự; chọn từ 1 đến 4 ảnh trong bài.");
+      return;
+    }
+    aiGeneratingRef.current = true;
     setAiGenerating(true);
-    setAiError("");
     try {
       const keywords = aiKeywords
         .split(",")
@@ -188,6 +216,8 @@ export default function AdminPostsPage() {
         topic: aiTopic.trim(),
         keywords: keywords.length ? keywords : undefined,
         tone: aiTone.trim() || undefined,
+        instructions: aiInstructions.trim(),
+        inline_image_count: aiInlineImageCount,
       });
       const aiPost = result.post;
       setForm({
@@ -205,14 +235,18 @@ export default function AdminPostsPage() {
       });
       setEditingId(null);
       setAiOpen(false);
+      setModalOpen(true);
+      setAiValidationChecks(result.validation_checks ?? []);
       setAiTopic("");
       setAiKeywords("");
+      setAiInstructions("");
       setNotice(
-        `Đã tạo nháp bằng AI${result.image_count ? ` (${result.image_count} ảnh)` : ""}. Hãy xem lại và lưu.`,
+        `AI đã điền nội dung vào biểu mẫu${result.image_count ? ` (${result.image_count} ảnh)` : ""}; chưa lưu, chưa xuất bản. Hãy kiểm tra trước khi lưu.`,
       );
     } catch (err) {
       setAiError(err instanceof Error ? err.message : "Không thể tạo bài viết bằng AI.");
     } finally {
+      aiGeneratingRef.current = false;
       setAiGenerating(false);
     }
   };
@@ -248,7 +282,8 @@ export default function AdminPostsPage() {
         <>
           <button
             type="button"
-            onClick={() => setAiOpen(true)}
+            onClick={handleOpenAi}
+            disabled={aiGenerating}
             className="rounded-xl bg-violet-600 px-4 py-2 text-xs font-semibold text-white hover:bg-violet-700"
           >
             ✨ Tạo bằng AI
@@ -328,6 +363,18 @@ export default function AdminPostsPage() {
         }
       >
         <form id="post-editor-form" className="space-y-3" onSubmit={handleSave}>
+          {aiValidationChecks !== null && (
+            <section aria-label="Kiểm tra bài viết AI" className="space-y-2 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-stone-700">
+              <p className="font-semibold">Kiểm tra tự động tại thời điểm tạo (quy tắc cố định)</p>
+              {aiValidationChecks.length > 0 ? (
+                <ul className="list-disc space-y-1 pl-5">
+                  {aiValidationChecks.map((check, index) => <li key={`${index}-${check}`}>{check}</li>)}
+                </ul>
+              ) : <p>Máy chủ không trả về danh sách kiểm tra tự động.</p>}
+              <p>Kiểm tra tự động không xác minh sự thật hoặc bảo đảm tuân thủ mọi hướng dẫn. Quản trị viên phải kiểm tra sự thật, mức độ bám sát hướng dẫn và ảnh trước khi lưu hoặc xuất bản.</p>
+              <p>Nội dung mới chỉ được điền vào biểu mẫu, chưa lưu và chưa xuất bản. Kết quả kiểm tra không tự cập nhật khi bạn sửa bài.</p>
+            </section>
+          )}
           <label className="grid gap-1 text-sm font-semibold text-stone-700">
             Tiêu đề
             <input
@@ -508,17 +555,17 @@ export default function AdminPostsPage() {
 
       <AdminModal
         open={aiOpen}
-        onClose={() => setAiOpen(false)}
+        onClose={handleCloseAi}
         title="Tạo bài viết bằng AI"
-        description="Nhập chủ đề, AI sẽ sinh tiêu đề, nội dung, SEO và ảnh minh họa (ảnh trả phí theo Vertex)."
+        description="AI tạo nội dung, SEO và ảnh minh họa mới (ảnh trả phí theo Vertex). Kết quả chỉ điền vào biểu mẫu để bạn xem lại, chưa lưu hay xuất bản."
         footer={
           <div className="flex justify-end gap-2">
-            <button type="button" onClick={() => setAiOpen(false)} className="rounded-xl border border-stone-300 px-4 py-2 text-sm">
+            <button type="button" onClick={handleCloseAi} disabled={aiGenerating} className="rounded-xl border border-stone-300 px-4 py-2 text-sm disabled:opacity-50">
               Hủy
             </button>
             <button
               type="button"
-              onClick={() => void handleGenerateAi()}
+              onClick={handleGenerateAi}
               disabled={aiGenerating}
               className="rounded-xl bg-violet-600 px-4 py-2 text-sm font-semibold text-white hover:bg-violet-700 disabled:opacity-50"
             >
@@ -527,7 +574,7 @@ export default function AdminPostsPage() {
           </div>
         }
       >
-        <div className="space-y-3">
+        <fieldset disabled={aiGenerating} aria-busy={aiGenerating} className="min-w-0 space-y-3">
           {aiError && (
             <p className="rounded-xl border border-red-200 bg-red-50 px-4 py-2 text-sm text-red-600">{aiError}</p>
           )}
@@ -558,12 +605,38 @@ export default function AdminPostsPage() {
               placeholder="thân thiện"
             />
           </label>
+          <label className="grid gap-1 text-sm font-semibold text-stone-700">
+            Hướng dẫn chi tiết
+            <textarea
+              className="min-h-32 rounded-xl border border-stone-300 px-3 py-2 text-sm font-normal"
+              value={aiInstructions}
+              onChange={(event) => setAiInstructions(event.target.value)}
+              maxLength={6000}
+              placeholder="Đối tượng đọc, bố cục, thông tin đã xác minh, điều cần tránh, phong cách ảnh..."
+            />
+            <span className="text-xs font-normal text-stone-500">{aiInstructions.length}/6000 ký tự</span>
+          </label>
+          <label className="grid gap-1 text-sm font-semibold text-stone-700">
+            Số ảnh trong bài
+            <select
+              className="rounded-xl border border-stone-300 px-3 py-2 text-sm"
+              value={aiInlineImageCount}
+              onChange={(event) => setAiInlineImageCount(Number(event.target.value))}
+            >
+              {[1, 2, 3, 4].map((count) => <option key={count} value={count}>{count} ảnh trong bài</option>)}
+            </select>
+          </label>
+          <p className="text-sm text-stone-600">
+            1 ảnh bìa + {aiInlineImageCount} ảnh trong bài, tất cả do AI tạo mới (không lấy ảnh có sẵn).
+            Quản trị viên phải kiểm tra sự thật, mức độ bám sát hướng dẫn và ảnh trước khi lưu hoặc xuất bản.
+            Nếu tạo thất bại, các chỉnh sửa thủ công hiện có vẫn được giữ nguyên.
+          </p>
           {aiGenerating && (
-            <p className="text-xs text-stone-500">
-              AI đang sinh nội dung và ảnh minh họa. Ảnh bìa + 3 ảnh section có thể mất 1-3 phút.
+            <p role="status" className="text-xs text-stone-500">
+              AI đang tạo nội dung, 1 ảnh bìa + {aiInlineImageCount} ảnh trong bài. Có thể mất vài phút; vui lòng không đóng trang.
             </p>
           )}
-        </div>
+        </fieldset>
       </AdminModal>
 
       <ConfirmActionModal

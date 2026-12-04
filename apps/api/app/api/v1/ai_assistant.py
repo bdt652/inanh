@@ -1,18 +1,23 @@
 from __future__ import annotations
 
+import asyncio
 import base64
+import html
 import json
 import re
 import unicodedata
 from datetime import UTC, datetime
+from html.parser import HTMLParser
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, status
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from openai import AsyncOpenAI
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
+from app.api.v1.ai_article import TEXT_TIMEOUT_SECONDS, article_prompt, required_images, validate_article
 from app.api.v1.auth import require_admin
 from app.api.v1.content_admin import store_image_bytes
 from app.core.config import settings
@@ -79,14 +84,14 @@ async def _generate_image_via_vertex(prompt: str, model: str | None = None, size
         return None
 
 
-SYSTEM_PROMPT = """Bạn là trợ lý AI chuyên nghiệp cho website InAnh24h.vn — dịch vu in ảnh online hàng đầu Việt Nam.
+SYSTEM_PROMPT = """Bạn là trợ lý AI chuyên nghiệp cho website inanh24h.com — dịch vụ in ảnh online tại Việt Nam.
 Các sản phẩm chính: in ảnh canvas, lịch ảnh, photobook, ảnh passport, in ảnh khung, in ảnh pha lê.
 
 QUAN TRỌNG — Quy tắc tạo nội dung:
 1. Luôn tạo nội dung ĐẦY ĐỦ, CHUYÊN NGHIỆP ngay trong tool call / JSON — không tạo stub hay placeholder
 2. Nội dung HTML phải có heading (<h2>, <h3>), đoạn văn (<p>), danh sách (<ul><li>)
 3. Mọi prompt ảnh (cover_image_prompt, section_image_prompts[].prompt) phải bằng tiếng Anh, mô tả chi tiết
-4. Giá cả tính bằng VND, phù hợp thị trường Việt Nam
+4. Không tự bịa giá, ưu đãi, chính sách, cam kết giao hàng hay thông tin kinh doanh; chỉ dùng dữ kiện đã xác minh
 5. SEO title và description phải tối ưu cho từ khóa in ảnh
 6. Mọi nội dung là DRAFT — admin xem xét trước khi đăng
 
@@ -252,16 +257,59 @@ class ChatResponse(BaseModel):
 
 
 async def _replace_inline_images(content: str, section_images: list[str], alts: list[str]) -> str:
-    """Replace <img data-ai-img="N"> placeholders with real URLs (fail-soft)."""
+    """Replace parsed image placeholders, escaping generated attribute values."""
+    parser = _InlineImageReplacer(section_images, alts)
+    parser.feed(content)
+    parser.close()
+    return "".join(parser.parts)
 
-    def _sub(match: re.Match[str]) -> str:
-        idx = int(match.group(1)) - 1
-        if 0 <= idx < len(section_images) and section_images[idx]:
-            alt = alts[idx] if idx < len(alts) and alts[idx] else "Hình minh họa"
-            return f'<img src="{section_images[idx]}" alt="{alt}">'
-        return ""  # drop placeholder if image failed
 
-    return re.sub(r'<img\s+data-ai-img="(\d+)"[^>]*>', _sub, content)
+class _InlineImageReplacer(HTMLParser):
+    def __init__(self, urls: list[str], alts: list[str]) -> None:
+        super().__init__(convert_charrefs=False)
+        self.urls = urls
+        self.alts = alts
+        self.parts: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        indices = [value for key, value in attrs if key == "data-ai-img"]
+        if tag == "img" and indices:
+            if len(indices) != 1 or not indices[0] or not re.fullmatch(r"[1-4]", indices[0]):
+                return
+            idx = int(indices[0]) - 1
+            if idx < len(self.urls) and self.urls[idx] and _safe_image_url(self.urls[idx]):
+                alt = self.alts[idx] if idx < len(self.alts) and self.alts[idx] else "Hình minh họa"
+                self.parts.append(f'<img src="{html.escape(self.urls[idx], quote=True)}" alt="{html.escape(alt, quote=True)}">')
+            return
+        self.parts.append(self.get_starttag_text())
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.handle_starttag(tag, attrs)
+
+    def handle_endtag(self, tag: str) -> None:
+        self.parts.append(f"</{tag}>")
+
+    def handle_data(self, data: str) -> None:
+        self.parts.append(data)
+
+    def handle_entityref(self, name: str) -> None:
+        self.parts.append(f"&{name};")
+
+    def handle_charref(self, name: str) -> None:
+        self.parts.append(f"&#{name};")
+
+    def handle_comment(self, data: str) -> None:
+        self.parts.append(f"<!--{data}-->")
+
+
+def _safe_image_url(url: str) -> bool:
+    # URLs are returned by our storage helper, never fetched from generated JSON.
+    if not isinstance(url, str) or any(ord(c) <= 32 for c in url) or "\\" in url:
+        return False
+    if url.startswith("/") and not url.startswith("//"):
+        return True
+    parsed = urlsplit(url)
+    return parsed.scheme in {"https", "http"} and bool(parsed.hostname) and not parsed.username and not parsed.password
 
 
 async def _build_post_doc(args: dict[str, Any], now: datetime) -> tuple[dict, CreatedItem | None]:
@@ -508,10 +556,16 @@ async def ai_chat(
 # ── Generate a single post draft (fill-the-form flow) ──────────────────────────
 
 
+POST_IMAGE_TIMEOUT_SECONDS = 60.0
+POST_TOTAL_TIMEOUT_SECONDS = 100.0
+
+
 class GeneratePostRequest(BaseModel):
     topic: str = Field(min_length=1, max_length=300)
     keywords: list[str] = Field(default_factory=list, max_length=10)
     tone: str = Field(default="thân thiện", max_length=50)
+    instructions: str = Field(default="", max_length=6000)
+    inline_image_count: int = Field(default=3, ge=1, le=4, strict=True)
 
 
 class GeneratePostResponse(BaseModel):
@@ -519,33 +573,7 @@ class GeneratePostResponse(BaseModel):
     cover_image: str | None = None
     image_count: int = 0
     reply: str = ""
-
-
-_GENERATE_POST_PROMPT = """Tạo một bài viết tin tức / hướng dẫn chuyên nghiệp cho InAnh24h.vn.
-Chủ đề: {topic}
-Từ khóa: {keywords}
-Giọng điệu: {tone}
-
-Yêu cầu bắt buộc:
-- Trả về DUY NHẤT một khối JSON (không giải thích thêm), theo schema:
-{{
-  "title": "Tiêu đề hấp dẫn, tiếng Việt",
-  "summary": "Tóm tắt 2-3 câu",
-  "content": "Nội dung HTML đầy đủ, có <h2>, <p>, <ul><li>, và CHÍNH XÁC 3 thẻ <img data-ai-img=\\\"1\\\">, <img data-ai-img=\\\"2\\\">, <img data-ai-img=\\\"3\\\"> đặt tại vị trí minh họa hợp lý",
-  "tags": ["tag1", "tag2"],
-  "seo_title": "Tiêu đề SEO <=60 ký tự",
-  "seo_description": "Mô tả SEO <=160 ký tự",
-  "focus_keyword": "từ khóa trọng tâm",
-  "cover_image_prompt": "English prompt for cover image, detailed",
-  "section_image_prompts": [
-    {{"prompt": "English prompt for section 1 image", "alt": "Tiếng Việt alt 1"}},
-    {{"prompt": "English prompt for section 2 image", "alt": "Tiếng Việt alt 2"}},
-    {{"prompt": "English prompt for section 3 image", "alt": "Tiếng Việt alt 3"}}
-  ]
-}}
-- Nội dung chuyên sâu về in ảnh, chất liệu, cách chọn, quy trình, lưu ý.
-- 3 thẻ <img data-ai-img> PHẢI khớp với 3 phần tử section_image_prompts (index 1,2,3).
-- Mọi prompt ảnh bằng tiếng Anh."""
+    validation_checks: list[str] = Field(default_factory=list)
 
 
 @router.post("/generate-post", response_model=GeneratePostResponse)
@@ -558,70 +586,87 @@ async def generate_post(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="AI service is not configured (missing ai_api_key).",
         )
-
-    keywords = ", ".join(payload.keywords) if payload.keywords else "in ảnh, hướng dẫn, khổ ảnh"
-    user_prompt = _GENERATE_POST_PROMPT.format(
-        topic=payload.topic, keywords=keywords, tone=payload.tone
-    )
-
-    client = _make_client()
     try:
-        response = await client.chat.completions.create(
-            model=settings.ai_model,
-            messages=[
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": user_prompt},
-            ],
-            max_tokens=4000,
-            temperature=0.7,
-        )
-    except Exception as exc:
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"AI service error: {exc}") from exc
-
-    raw = response.choices[0].message.content or "{}"
-    try:
-        data = json.loads(_strip_code_fence(raw))
-    except json.JSONDecodeError as exc:
+        async with asyncio.timeout(POST_TOTAL_TIMEOUT_SECONDS):
+            return await _generate_post_draft(payload)
+    except TimeoutError as exc:
         raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"AI returned invalid JSON: {exc}",
+            status_code=502,
+            detail="AI article generation timed out. Please retry; no article was published.",
         ) from exc
 
-    # Generate cover + inline images via Vertex (parallel).
-    cover_prompt = str(data.get("cover_image_prompt", f"blog post cover {payload.topic}"))
-    cover_image = await _generate_image_via_vertex(cover_prompt)
 
-    section_prompts = data.get("section_image_prompts") or []
-    section_urls: list[str] = []
-    section_alts: list[str] = []
-    for item in section_prompts[:4]:
-        if isinstance(item, dict):
-            section_urls.append(await _generate_image_via_vertex(str(item.get("prompt", "")), size=INLINE_IMAGE_SIZE))
-            section_alts.append(str(item.get("alt", "")))
-        else:
-            section_urls.append("")
-            section_alts.append("")
+async def _generate_post_draft(payload: GeneratePostRequest) -> GeneratePostResponse:
+    keywords = ", ".join(payload.keywords) if payload.keywords else "in ảnh, hướng dẫn, khổ ảnh"
+    user_prompt = article_prompt(
+        payload.topic, keywords, payload.tone, payload.instructions, payload.inline_image_count,
+    )
+    try:
+        # Disable SDK retries for this synchronous, proxy-bounded request only.
+        client = _make_client().with_options(max_retries=0, timeout=TEXT_TIMEOUT_SECONDS)
+        async with asyncio.timeout(TEXT_TIMEOUT_SECONDS):
+            response = await client.chat.completions.create(
+                model=settings.ai_model,
+                messages=[
+                    {"role": "system", "content": SYSTEM_PROMPT},
+                    {"role": "user", "content": user_prompt},
+                ],
+                max_tokens=4000,
+                temperature=0.7,
+            )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail="AI text provider failed or timed out. Please retry or check AI configuration.",
+        ) from exc
 
-    content = await _replace_inline_images(str(data.get("content", "")), section_urls, section_alts)
-    image_count = sum(1 for u in [cover_image, *section_urls] if u)
+    try:
+        raw = response.choices[0].message.content
+        if not isinstance(raw, str):
+            raise ValueError("missing text response")
+        article = validate_article(json.loads(_strip_code_fence(raw)), payload.inline_image_count)
+    except (ValueError, TypeError, AttributeError, IndexError, ValidationError) as exc:
+        raise HTTPException(
+            status_code=502,
+            detail="AI returned an invalid article (JSON, required fields, safe HTML or image placeholders). Please retry or simplify instructions. No images were requested.",
+        ) from exc
 
+    try:
+        urls = await required_images(
+            article, _generate_image_via_vertex, _safe_image_url,
+            COVER_IMAGE_SIZE, INLINE_IMAGE_SIZE, POST_IMAGE_TIMEOUT_SECONDS,
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail="AI image generation or image storage failed or timed out. Please retry or check image provider/storage configuration. No article was published.",
+        ) from exc
+
+    cover_image, *section_urls = urls
+    content = await _replace_inline_images(article.content, section_urls, [item.alt for item in article.section_image_prompts])
     post = {
-        "slug": _slugify(str(data.get("title", payload.topic))),
-        "title": str(data.get("title", payload.topic)),
-        "summary": str(data.get("summary", "")),
+        "slug": _slugify(article.title),
+        "title": article.title,
+        "summary": article.summary,
         "content": content,
         "cover_image": cover_image,
-        "tags": [str(t) for t in data.get("tags", [])],
+        "tags": article.tags,
         "is_published": False,
         "order": 0,
-        "seo_title": str(data.get("seo_title", ""))[:70],
-        "seo_description": str(data.get("seo_description", ""))[:160],
-        "focus_keyword": str(data.get("focus_keyword", ""))[:100],
+        "seo_title": article.seo_title[:70],
+        "seo_description": article.seo_description[:160],
+        "focus_keyword": article.focus_keyword[:100],
     }
-
     return GeneratePostResponse(
         post=post,
         cover_image=cover_image,
-        image_count=image_count,
+        image_count=len(urls),
         reply="Đã tạo bài viết nháp. Hãy xem lại nội dung và ảnh trước khi lưu.",
+        validation_checks=[
+            "Required article fields and JSON types validated.",
+            "Safe HTML with nonempty heading and paragraph validated.",
+            "Exact requested image prompts and unique placeholders validated.",
+            "All cover and inline images newly generated and stored.",
+            "Draft only; admin must review factual claims and instruction/image relevance before publishing.",
+        ],
     )

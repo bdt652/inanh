@@ -46,6 +46,7 @@ def _fake_chat_client() -> AsyncMock:
     choice = SimpleNamespace(message=message)
     response = SimpleNamespace(choices=[choice])
     fake_client = AsyncMock()
+    fake_client.with_options = lambda **kwargs: fake_client
     fake_client.chat.completions.create = AsyncMock(return_value=response)
     return fake_client
 

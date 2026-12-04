@@ -25,7 +25,7 @@ ENV NEXT_PUBLIC_BACKEND_URL=${NEXT_PUBLIC_BACKEND_URL} \
     NEXT_PUBLIC_MINIO_PUBLIC_BASE_URL=${NEXT_PUBLIC_MINIO_PUBLIC_BASE_URL} \
     NEXT_PUBLIC_MEDIA_BASE_URL=${NEXT_PUBLIC_MEDIA_BASE_URL} \
     API_INTERNAL_URL=${API_INTERNAL_URL}
-RUN pnpm lint && node --test scripts/test-media.mjs && pnpm run build
+RUN pnpm lint && node --test scripts/test-media.mjs scripts/test-ai-post.mjs && pnpm run build
 
 FROM node:22-alpine AS runner
 ARG NEXT_PUBLIC_MEDIA_BASE_URL

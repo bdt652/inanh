@@ -402,6 +402,8 @@ export type GeneratePostPayload = {
   topic: string;
   keywords?: string[];
   tone?: string;
+  instructions?: string;
+  inline_image_count?: number;
 };
 
 export type GeneratePostResult = {
@@ -409,6 +411,7 @@ export type GeneratePostResult = {
   cover_image: string | null;
   image_count: number;
   reply: string;
+  validation_checks?: string[];
 };
 
 export async function generatePostByAi(token: string, payload: GeneratePostPayload): Promise<GeneratePostResult> {
