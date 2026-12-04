@@ -142,18 +142,8 @@ export default async function Home() {
     },
   };
 
-  const firstBannerUrl = banners[0]?.img ? normalizeImageUrl(banners[0].img) : null;
-
   return (
     <div className="relative min-h-screen">
-      {firstBannerUrl && (
-        <link
-          rel="preload"
-          as="image"
-          href={`/_next/image?${new URLSearchParams({ url: firstBannerUrl, w: "1200", q: "75" })}`}
-          fetchPriority="high"
-        />
-      )}
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:z-50 focus:rounded-none focus:bg-white focus:px-4 focus:py-2"

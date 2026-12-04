@@ -172,7 +172,8 @@ const nextConfig: NextConfig = {
   allowedDevOrigins: ["192.168.110.104", "localhost", "127.0.0.1"],
   images: {
     unoptimized: disableImageOptimization,
-    formats: ["image/avif", "image/webp"],
+    // Cold AVIF encoding delayed the first banner by ~9s in production.
+    formats: ["image/webp"],
     qualities: [75, 90],
     minimumCacheTTL: 60 * 60 * 24 * 30,
     imageSizes: [16, 32, 48, 64, 96, 128, 256, 384, 480],

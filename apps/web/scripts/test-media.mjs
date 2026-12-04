@@ -9,7 +9,7 @@ import ts from "typescript";
 const root = path.resolve(import.meta.dirname, "..");
 const require = createRequire(import.meta.url);
 // Evaluate the actual TypeScript with isolated environment and no root .env reads.
-function load(file, env = {}, browser = false) {
+function load(file, env = {}, browser = false, mocks = {}) {
   const code = ts.transpileModule(fs.readFileSync(path.join(root, file), "utf8"), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true, jsx: ts.JsxEmit.ReactJSX },
   }).outputText;
@@ -19,6 +19,7 @@ function load(file, env = {}, browser = false) {
     process: { env, cwd: () => root },
     ...(browser ? { window: {} } : {}),
     require: (name) => {
+      if (name in mocks) return mocks[name];
       if (name === "node:fs") return { ...fs, existsSync: () => false };
       if (name === "../lib/image") return load("app/lib/image.ts", env, browser);
       return require(name);
@@ -95,6 +96,63 @@ test("rich HTML renderer normalizes old img src during server rendering", () => 
 test("configured absolute media host is allowed for next/image", () => {
   const config = load("next.config.ts", { NEXT_PUBLIC_MEDIA_BASE_URL: "https://cdn.example/media" }).default;
   assert.ok(config.images.remotePatterns.some((p) => p.hostname === "cdn.example" && p.pathname === "/media/**"));
+});
+
+test("homepage does not preload a mismatched hard-coded image variant", () => {
+  const source = fs.readFileSync(path.join(root, "app/page.tsx"), "utf8");
+  assert.ok(!source.includes("/_next/image?"), "let Next Image derive the responsive preload rather than fetching a second variant");
+});
+
+test("cold image requests use WebP rather than slow AVIF encoding", () => {
+  const config = load("next.config.ts", env).default;
+  assert.deepEqual(Array.from(config.images.formats), ["image/webp"]);
+});
+
+test("image feedback handles loading, failure, explicit retry and cached completion", () => {
+  const states = [];
+  let cursor = 0;
+  const Image = () => null;
+  const Component = load("app/components/FeedbackImage.tsx", {}, false, {
+    react: { ...require("react"), useState: (initial) => {
+      const i = cursor++;
+      if (!(i in states)) states[i] = initial;
+      return [states[i], (value) => { states[i] = typeof value === "function" ? value(states[i]) : value; }];
+    } },
+    "next/image": Image,
+  }).default;
+  const instance = Component({ src: "/media/sample.webp", alt: "Ảnh mẫu", fill: true, quality: 90 });
+  const render = () => { cursor = 0; return instance.type(instance.props); };
+  const all = (node) => !node || typeof node !== "object" ? [] : [node, ...[node.props?.children].flat(Infinity).flatMap(all)];
+  const find = (tree, type) => all(tree).find((node) => node.type === type);
+  let tree = render();
+  assert.ok(all(tree).some((node) => node.props?.["data-image-loading"] !== undefined));
+  assert.equal(find(tree, "button"), undefined);
+  find(tree, Image).props.onError({});
+  tree = render();
+  assert.ok(find(tree, "button"), "failed image offers retry without reloading the page");
+  assert.equal(find(tree, Image).props.unoptimized, undefined, "failure must not auto-retry");
+  let stopped = false;
+  find(tree, "button").props.onClick({ stopPropagation: () => { stopped = true; } });
+  tree = render();
+  assert.equal(stopped, true);
+  assert.equal(find(tree, Image).props.unoptimized, true, "explicit retry bypasses failed optimizer");
+  assert.equal(find(tree, Image).props.src, "/media/sample.webp");
+  assert.equal(find(tree, Image).props.quality, 90);
+  find(tree, Image).props.onLoad({});
+  tree = render();
+  assert.ok(!all(tree).some((node) => node.props?.["data-image-loading"] !== undefined));
+  assert.equal(find(tree, "button"), undefined);
+  assert.notEqual(Component({ src: "/media/other.webp", alt: "Khác" }).key, instance.key, "new image resets state");
+});
+
+test("homepage images have feedback and product cards do not wait for viewport animation", () => {
+  for (const file of ["BannerSlider.tsx", "ProductGrid.tsx"]) {
+    const source = fs.readFileSync(path.join(root, "app/components", file), "utf8");
+    assert.match(source, /import Image from "\.\/FeedbackImage"/);
+  }
+  const source = fs.readFileSync(path.join(root, "app/components/ProductGrid.tsx"), "utf8");
+  const card = source.split("<motion.article")[1].split("</motion.article>")[0];
+  assert.ok(card.includes("initial={false}"), "SSR cards should be visible before hydration");
 });
 
 test("banner and product images request high quality allowed by Next.js", () => {

@@ -1,6 +1,6 @@
 "use client";
 
-import Image from "next/image";
+import Image from "./FeedbackImage";
 import { useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import type { Banner } from "../lib/content";
@@ -97,6 +97,7 @@ export default function BannerSlider({ slides }: BannerSliderProps) {
         {normalizedSlides.map((slide, slideIndex) => (
           <div
             key={`${slide.img}-${slideIndex}`}
+            inert={slideIndex !== activeIndex}
             className={`absolute inset-0 transition-[opacity,transform] duration-500 ${
               slideIndex === activeIndex ? "opacity-100" : "opacity-0"
             }`}
