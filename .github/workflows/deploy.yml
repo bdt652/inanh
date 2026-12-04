@@ -43,7 +43,21 @@ jobs:
           CUSTOMER_TOKEN_SECRET: ${{ secrets.CUSTOMER_TOKEN_SECRET }}
           MONGODB_URI: ${{ secrets.MONGODB_URI }}
           DB_NAME: inanh24h
-        run: python -m pytest -v
+        run: python -m pytest -v --junitxml=pytest-results.xml
+
+      - name: Report failing test identifiers
+        if: failure()
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          report = Path("pytest-results.xml")
+          if report.exists():
+              for case in ET.parse(report).iter("testcase"):
+                  if case.find("failure") is not None or case.find("error") is not None:
+                      name = f"{case.get('classname', '')}::{case.get('name', '')}"
+                      print(f"::error title=Backend test failed::{name}")
+          PY
 
   build:
     name: Build and Push Images
