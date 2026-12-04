@@ -42,6 +42,11 @@ class Settings(BaseSettings):
     minio_bucket_name: str = "inanh24h-media"
     minio_secure: bool = False
     minio_public_base_url: str | None = None  # e.g., https://media.inanh24h.com
+    r2_endpoint: str = ""
+    r2_bucket_name: str = ""
+    r2_access_key_id: str = ""
+    r2_secret_access_key: str = ""
+    media_public_base_url: str | None = None
     cors_allow_origins: List[str] = ["http://localhost:3000", "https://inanh24h.com", "https://www.inanh24h.com"]
     ai_base_url: str = "http://localhost:20128/v1"
     ai_api_key: str = ""
@@ -52,8 +57,8 @@ class Settings(BaseSettings):
     @classmethod
     def validate_storage_backend(cls, value: str) -> str:
         normalized = value.strip().lower()
-        if normalized not in {"local", "minio"}:
-            raise ValueError("storage_backend must be either 'local' or 'minio'.")
+        if normalized not in {"local", "minio", "r2"}:
+            raise ValueError("storage_backend must be 'local', 'minio', or 'r2'.")
         return normalized
 
     @field_validator("cors_allow_origins", mode="before")

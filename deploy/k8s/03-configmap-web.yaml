@@ -10,5 +10,6 @@ data:
   NEXT_PUBLIC_API_URL: "https://api.inanh24h.com/api/v1"
   NEXT_PUBLIC_BACKEND_URL: "https://api.inanh24h.com"
   NEXT_PUBLIC_SITE_URL: "https://inanh24h.com"
-  NEXT_PUBLIC_UPLOAD_MODE: "presigned"
-  NEXT_PUBLIC_MINIO_PUBLIC_BASE_URL: "https://media.inanh24h.com/inanh24h-media"
+  # Direct API upload avoids requiring bucket-admin rights to configure R2 CORS.
+  NEXT_PUBLIC_UPLOAD_MODE: "direct"
+  NEXT_PUBLIC_MEDIA_BASE_URL: "https://inanh24h.com/media"

@@ -50,9 +50,12 @@ def build_public_upload_url(request: Request, relative_path: str) -> str:
     """
     normalized_path = relative_path.replace("\\", "/").lstrip("/")
 
-    # Option 1: Direct MinIO public URL (no backend proxy)
-    if not _is_local_backend():
-        from app.core.config import settings
+    from app.core.config import settings
+    if settings.storage_backend == "r2" and settings.media_public_base_url:
+        return f"{settings.media_public_base_url.rstrip('/')}/{normalized_path}"
+
+    # Legacy MinIO public URLs must never leak into R2 responses.
+    if not _is_local_backend() and settings.storage_backend != "r2":
         if settings.minio_public_base_url:
             base = settings.minio_public_base_url.rstrip("/")
             return f"{base}/{normalized_path}"
@@ -78,10 +81,12 @@ def build_object_url(relative_path: str) -> str:
     """
     normalized = relative_path.replace("\\", "/").lstrip("/")
 
-    # Option 1: Direct MinIO public URL (no backend proxy)
-    if not _is_local_backend():
-        from app.core.config import settings
+    from app.core.config import settings
+    if settings.storage_backend == "r2" and settings.media_public_base_url:
+        return f"{settings.media_public_base_url.rstrip('/')}/{normalized}"
 
+    # Preserve MinIO behavior only when that backend is selected.
+    if not _is_local_backend() and settings.storage_backend != "r2":
         if settings.minio_public_base_url:
             base = settings.minio_public_base_url.rstrip("/")
             return f"{base}/{normalized}"

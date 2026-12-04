@@ -36,9 +36,10 @@ const deriveBackendUrl = (): string => {
   }
 };
 
-// Base URL for stored objects (MinIO direct if configured, else backend /uploads proxy).
-// Mirrors resolveFileBase() in api-base.ts without importing it.
+// Public media base (same precedence as resolveFileBase, but never internal SSR URLs).
 const resolveFileBaseUrl = (): string => {
+  const mediaPublic = process.env.NEXT_PUBLIC_MEDIA_BASE_URL?.trim();
+  if (mediaPublic) return mediaPublic.replace(/\/+$/, "");
   const minioPublic = process.env.NEXT_PUBLIC_MINIO_PUBLIC_BASE_URL?.trim();
   if (minioPublic) return minioPublic.replace(/\/+$/, "");
   const backend = deriveBackendUrl().replace(/\/+$/, "");
@@ -87,6 +88,19 @@ export function normalizeImageUrl(src: string): string {
   try {
     const url = new URL(trimmed);
     const isBackendHost = resolvedBackendHost.host && url.host === resolvedBackendHost.host;
+    if (process.env.NEXT_PUBLIC_MEDIA_BASE_URL?.trim() && /^https?:$/.test(url.protocol)) {
+      // Slice the original string: URL serialization can normalize object-key paths.
+      // Do not decode/reencode percent escapes, signatures, queries, or fragments.
+      const rawPath = trimmed.match(/^https?:\/\/[^/]+(\/.*)$/i)?.[1] ?? "";
+      const isLegacyMedia = url.host === "media.inanh24h.com" && rawPath.startsWith("/inanh24h-media/");
+      const isBackendUpload =
+        (isBackendHost || (!resolvedBackendHost.host && FALLBACK_HTTPS_HOSTS.has(url.host))) &&
+        rawPath.startsWith("/uploads/");
+      if (isLegacyMedia || isBackendUpload) {
+        const prefix = isLegacyMedia ? "/inanh24h-media" : "/uploads";
+        return `${resolveFileBaseUrl()}${rawPath.slice(prefix.length)}`;
+      }
+    }
     const shouldUpgrade =
       (isBackendHost && resolvedBackendHost.isHttps && url.protocol === "http:") ||
       (!resolvedBackendHost.host && FALLBACK_HTTPS_HOSTS.has(url.host) && url.protocol === "http:");

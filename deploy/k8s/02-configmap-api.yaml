@@ -5,11 +5,11 @@ metadata:
   namespace: inanh24h
 data:
   DB_NAME: "inanh24h"
-  STORAGE_BACKEND: "minio"
-  MINIO_ENDPOINT: "http://192.168.110.105:9000"
-  MINIO_BUCKET_NAME: "inanh24h-media"
-  MINIO_SECURE: "false"
-  MINIO_PUBLIC_BASE_URL: "https://media.inanh24h.com/inanh24h-media"
+  STORAGE_BACKEND: "r2"
+  R2_ENDPOINT: "https://3323e9e2fa076d264682a14fad54845a.r2.cloudflarestorage.com"
+  R2_BUCKET_NAME: "homelab"
+  MEDIA_PUBLIC_BASE_URL: "https://inanh24h.com/media"
+
   AI_MODEL: "cc/agentgw.cloud"
   AI_BASE_URL: "http://192.168.110.106:20128/v1"
   PHONE_OTP_DEBUG: "false"

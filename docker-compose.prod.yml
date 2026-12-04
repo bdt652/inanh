@@ -1,25 +1,4 @@
 services:
-  minio:
-    image: minio/minio
-    restart: unless-stopped
-    command: server /data --console-address ":9001"
-    ports:
-      - "9000:9000"
-      - "9001:9001"
-    environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minio}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minio123}
-      MINIO_CORS_ALLOWEDORIGINS: ${MINIO_CORS_ALLOWEDORIGINS:-}
-      MINIO_CORS_ALLOWEDMETHODS: ${MINIO_CORS_ALLOWEDMETHODS:-GET,PUT,POST,HEAD}
-      MINIO_CORS_ALLOWEDHEADERS: ${MINIO_CORS_ALLOWEDHEADERS:-*}
-      MINIO_CORS_MAXAGESECONDS: ${MINIO_CORS_MAXAGESECONDS:-3000}
-    volumes:
-      - minio-data:/data
-    networks:
-      default:
-        aliases:
-          - media.inanh24h.com
-
   api:
     image: docker.io/bdt652/inanh:api
     restart: unless-stopped
@@ -27,16 +6,15 @@ services:
     environment:
       MONGODB_URI: ${MONGODB_URI}
       DB_NAME: ${DB_NAME:-inanh24h}
-      STORAGE_BACKEND: ${STORAGE_BACKEND:-minio}
-      MINIO_ENDPOINT: ${MINIO_ENDPOINT:-http://minio:9000}
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minio}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minio123}
-      MINIO_BUCKET_NAME: ${MINIO_BUCKET_NAME:-inanh24h-media}
-      MINIO_SECURE: ${MINIO_SECURE:-false}
+      STORAGE_BACKEND: r2
+      R2_ENDPOINT: ${R2_ENDPOINT:?Configure R2_ENDPOINT}
+      R2_BUCKET_NAME: ${R2_BUCKET_NAME:?Configure R2_BUCKET_NAME}
+      R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:?Configure R2_ACCESS_KEY_ID}
+      R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:?Configure R2_SECRET_ACCESS_KEY}
+      MEDIA_PUBLIC_BASE_URL: https://inanh24h.com/media
     ports:
       - "8000:8000"
-    depends_on:
-      - minio
+
     volumes:
       - api-uploads:/app/app/uploads
 
@@ -52,5 +30,4 @@ services:
       - api
 
 volumes:
-  minio-data:
   api-uploads:

@@ -52,6 +52,11 @@ const backendUrl = (process.env.NEXT_PUBLIC_BACKEND_URL ?? "").trim();
 const apiUrl = (process.env.NEXT_PUBLIC_API_URL ?? "").trim();
 const minioEndpoint = (process.env.NEXT_PUBLIC_MINIO_ENDPOINT ?? process.env.MINIO_ENDPOINT ?? "").trim();
 const resolvedBackendUrl = deriveBackendUrl(backendUrl, apiUrl) || "http://localhost:8000";
+const mediaBaseUrl = process.env.NEXT_PUBLIC_MEDIA_BASE_URL?.trim() ?? "";
+// API_INTERNAL_URL can be an API base or an origin. Keep this server-only.
+const mediaProxyOrigin = process.env.API_INTERNAL_URL?.trim()
+  ? stripTrailingSlashes(process.env.API_INTERNAL_URL.trim()).replace(/\/api\/v1$/i, "")
+  : resolvedBackendUrl;
 
 const isLocalUrl = (value: string): boolean => {
   try {
@@ -116,6 +121,16 @@ const addLocalAliases = (urlValue: string, pathname = "/**"): RemotePattern[] =>
 const buildRemotePatterns = (): RemotePattern[] => {
   const patterns: RemotePattern[] = [];
 
+  if (mediaBaseUrl) {
+    try {
+      const mediaUrl = new URL(mediaBaseUrl);
+      const mediaPattern = createPattern(mediaBaseUrl, `${stripTrailingSlashes(mediaUrl.pathname)}/**`);
+      if (mediaPattern) patterns.push(mediaPattern);
+    } catch {
+      // Relative same-domain media bases need no remote image allowlist entry.
+    }
+  }
+
   const backendPattern = createPattern(resolvedBackendUrl, "/uploads/**");
   if (backendPattern) patterns.push(backendPattern);
   patterns.push(...addLocalAliases(resolvedBackendUrl, "/uploads/**"));
@@ -174,6 +189,7 @@ const nextConfig: NextConfig = {
     return {
       // Serve .html URLs from Next.js routes without redirecting the browser
       beforeFiles: [
+        { source: "/media/:path*", destination: `${mediaProxyOrigin}/uploads/:path*` },
         { source: "/tin-tuc.html", destination: "/tin-tuc" },
         { source: "/tin-tuc/:slug.html", destination: "/tin-tuc/:slug" },
         { source: "/san-pham/:slug.html", destination: "/san-pham/:slug" },

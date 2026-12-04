@@ -48,6 +48,8 @@ usage() {
 SVC="$1"
 SHA="$2"
 
+[[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || usage
+
 case "$SVC" in
   api|web) ;;
   *) usage ;;
@@ -64,23 +66,22 @@ if ! kubectl -n "$NS" get ns "$NS" >/dev/null 2>&1; then
   exit 1
 fi
 
-# 1. Apply manifests (trừ secret placeholder)
-if [ -d "$MANIFEST_DIR" ]; then
-  echo "==> Applying manifests from $MANIFEST_DIR (excluding 01-secrets.yaml)"
-  for f in "$MANIFEST_DIR"/*.yaml; do
-    base="$(basename "$f")"
-    if [ "$base" = "01-secrets.yaml" ]; then
-      echo "    skip $base (placeholder secret)"
-      continue
-    fi
-    kubectl apply -f "$f"
-  done
-else
-  echo "WARN: manifest dir $MANIFEST_DIR not found; skipping apply" >&2
+# Apply only this component's reviewed configuration; ingress and other
+# components must not be reset as a side effect of an application rollout.
+case "$SVC" in
+  api) CONFIG=02-configmap-api.yaml; DEPLOYMENT=10-api-deployment.yaml ;;
+  web) CONFIG=03-configmap-web.yaml; DEPLOYMENT=20-web-deployment.yaml ;;
+esac
+test -f "$MANIFEST_DIR/$CONFIG"
+test -f "$MANIFEST_DIR/$DEPLOYMENT"
+if [ "$SVC" = api ]; then
+  kubectl -n "$NS" get secret inanh24h-r2 >/dev/null
 fi
-
-# 2. Set image
-kubectl -n "$NS" set image "deployment/${SVC}" "${SVC}=${FULL_IMAGE}"
+kubectl apply -f "$MANIFEST_DIR/$CONFIG"
+# Set the immutable image before publishing the new pod template, avoiding
+# an intermediate pod with the old image and incompatible R2 settings.
+kubectl set image --local -f "$MANIFEST_DIR/$DEPLOYMENT" \
+  "${SVC}=${FULL_IMAGE}" -o yaml | kubectl apply -f -
 
 # 3. Rollout
 kubectl -n "$NS" rollout status "deployment/${SVC}" --timeout=180s

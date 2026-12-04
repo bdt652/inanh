@@ -25,6 +25,8 @@ from app.core.storage import (
     StorageUnavailableError,
     _build_minio_client,
     _is_local_backend,
+    _storage_backend,
+    _storage_bucket_name,
     store_object_stream,
 )
 from app.core.uploads import ensure_uploads_dir
@@ -99,6 +101,9 @@ def _public_presigned_url(raw_url: str) -> str:
     includes the bucket path prefix) while keeping path/query/signature.
     Falls back to the raw URL when no public base is configured.
     """
+    if _storage_backend() == "r2":
+        # The R2 API host is signed; custom media domains cannot handle signed PUTs.
+        return raw_url
     public_base = (settings.minio_public_base_url or "").strip().rstrip("/")
     if not public_base:
         return raw_url
@@ -155,7 +160,7 @@ def _remove_object_key(object_path: str) -> None:
         return
     try:
         client = _build_minio_client()
-        client.remove_object(settings.minio_bucket_name, object_path)
+        client.remove_object(_storage_bucket_name(), object_path)
     except Exception:
         pass
 
@@ -206,7 +211,7 @@ async def presign_uploads(
     for item in payload.files:
         key = _safe_object_key(current_user["id"], session_id, item.filename)
         expires_dt = _now() + timedelta(minutes=10)
-        raw_url = client.presigned_put_object(settings.minio_bucket_name, key, expires=timedelta(minutes=10))
+        raw_url = client.presigned_put_object(_storage_bucket_name(), key, expires=timedelta(minutes=10))
         responses.append(
             UploadPresignResponseItem(
                 key=key,
@@ -381,23 +386,23 @@ async def complete_batch(
         for key in keys:
             obj = None
             try:
-                stat = client.stat_object(settings.minio_bucket_name, key)
+                stat = client.stat_object(_storage_bucket_name(), key)
                 size = stat.size or 0
                 if max_files > 0 and total_keys + 1 > max_files:
                     try:
-                        client.remove_object(settings.minio_bucket_name, key)
+                        client.remove_object(_storage_bucket_name(), key)
                     except Exception:
                         pass
                     rejected += 1
                     continue
                 if max_bytes > 0 and total_bytes + size > max_bytes:
                     try:
-                        client.remove_object(settings.minio_bucket_name, key)
+                        client.remove_object(_storage_bucket_name(), key)
                     except Exception:
                         pass
                     rejected += 1
                     continue
-                obj = client.get_object(settings.minio_bucket_name, key, offset=0, length=262144)
+                obj = client.get_object(_storage_bucket_name(), key, offset=0, length=262144)
                 sample = obj.read()
             finally:
                 try:
@@ -415,7 +420,7 @@ async def complete_batch(
             total_bytes += size
             if not _looks_like_image(sample):
                 try:
-                    client.remove_object(settings.minio_bucket_name, key)
+                    client.remove_object(_storage_bucket_name(), key)
                 except Exception:
                     pass
                 rejected += 1

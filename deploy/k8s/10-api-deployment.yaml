@@ -26,6 +26,8 @@ spec:
           envFrom:
             - secretRef:
                 name: inanh24h-secrets
+            - secretRef:
+                name: inanh24h-r2
             - configMapRef:
                 name: inanh24h-api-config
           readinessProbe:

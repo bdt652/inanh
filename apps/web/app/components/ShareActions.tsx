@@ -1,6 +1,10 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState, useSyncExternalStore } from "react";
+
+const subscribeToShareCapability = () => () => {};
+const getShareCapability = () => typeof navigator.share === "function";
+const getServerShareCapability = () => false;
 
 type ShareActionsProps = {
   url: string;
@@ -93,13 +97,12 @@ async function copyToClipboard(text: string): Promise<boolean> {
 
 export default function ShareActions({ url, title, description, className }: ShareActionsProps) {
   const [copied, setCopied] = useState(false);
-  const [canNativeShare, setCanNativeShare] = useState(false);
+  const canNativeShare = useSyncExternalStore(
+    subscribeToShareCapability, getShareCapability, getServerShareCapability,
+  );
   const shareLinks = useMemo(() => buildShareLinks(url, title, description), [url, title, description]);
   const shareText = buildShareText(title, description);
 
-  useEffect(() => {
-    setCanNativeShare(typeof navigator.share === "function");
-  }, []);
 
   const handleCopy = async () => {
     const ok = await copyToClipboard(url);

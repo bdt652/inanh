@@ -35,6 +35,10 @@ def _is_local_backend() -> bool:
     return _storage_backend() == "local"
 
 
+def _storage_bucket_name() -> str:
+    return settings.r2_bucket_name if _storage_backend() == "r2" else settings.minio_bucket_name
+
+
 def _parse_minio_endpoint() -> tuple[str, bool]:
     raw_endpoint = settings.minio_endpoint.strip()
     parsed = urlparse(raw_endpoint)
@@ -48,8 +52,26 @@ def _parse_minio_endpoint() -> tuple[str, bool]:
 
 
 def _build_minio_client() -> Minio:
+    """Build the selected S3 client; retain the name for existing callers/mocks."""
     if Minio is None:
         raise StorageUnavailableError("MinIO client dependency is not installed.")
+    if _storage_backend() == "r2":
+        if not all(value.strip() for value in (
+            settings.r2_endpoint, settings.r2_bucket_name,
+            settings.r2_access_key_id, settings.r2_secret_access_key,
+        )):
+            raise StorageUnavailableError("R2 endpoint, bucket, and credentials must be configured.")
+        parsed = urlparse(settings.r2_endpoint.strip())
+        if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
+                or parsed.path not in {"", "/"} or parsed.query or parsed.fragment):
+            raise StorageUnavailableError("R2 endpoint must be an HTTPS origin without a bucket path.")
+        return Minio(
+            parsed.netloc,
+            access_key=settings.r2_access_key_id,
+            secret_key=settings.r2_secret_access_key,
+            secure=True,
+            region="auto",
+        )
     endpoint, secure = _parse_minio_endpoint()
     return Minio(
         endpoint,
@@ -74,6 +96,10 @@ def ensure_storage_ready() -> None:
         return
     try:
         client = _build_minio_client()
+        if _storage_backend() == "r2":
+            if not client.bucket_exists(_storage_bucket_name()):
+                raise StorageUnavailableError("Configured R2 bucket does not exist or is inaccessible.")
+            return
         if not client.bucket_exists(settings.minio_bucket_name):
             client.make_bucket(settings.minio_bucket_name)
         _ensure_public_read_policy(client)
@@ -118,7 +144,7 @@ def store_object_bytes(object_path: str, data: bytes, content_type: str) -> None
         client = _build_minio_client()
         payload = BytesIO(data)
         client.put_object(
-            settings.minio_bucket_name,
+            _storage_bucket_name(),
             object_path,
             payload,
             length=len(data),
@@ -144,7 +170,7 @@ def store_object_stream(object_path: str, source: BinaryIO, size: int, content_t
     try:
         client = _build_minio_client()
         client.put_object(
-            settings.minio_bucket_name,
+            _storage_bucket_name(),
             object_path,
             source,
             length=size,
@@ -172,7 +198,7 @@ def load_object_bytes(object_path: str) -> tuple[bytes, str]:
         return source.read_bytes(), media_type
     try:
         client = _build_minio_client()
-        response = client.get_object(settings.minio_bucket_name, object_path)
+        response = client.get_object(_storage_bucket_name(), object_path)
         try:
             body = response.read()
             media_type = response.headers.get("Content-Type", "application/octet-stream")
