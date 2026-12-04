@@ -9,7 +9,9 @@ from fastapi.testclient import TestClient
 
 from app.api.v1 import ai_assistant as ai
 from app.api.v1.auth import require_admin
+from app.db.mongo import get_db
 from app.main import app
+from tests.fakes import FakeDB
 
 
 @pytest.fixture
@@ -130,8 +132,17 @@ def test_request_limits(setup, fields):
     images.assert_not_awaited()
 
 
-def test_auth_required():
-    assert post(TestClient(app)).status_code == 401
+def test_auth_required(monkeypatch):
+    # Auth resolves its DB dependency even without credentials; never construct
+    # a live Motor client from CI/runtime connection settings in this test.
+    monkeypatch.setattr(ai.settings, 'mongodb_uri', 'not-a-live-mongodb-uri')
+    app.dependency_overrides[get_db] = lambda: FakeDB()
+    try:
+        response = post(TestClient(app))
+        assert response.status_code == 401, response.text
+        assert response.json()['detail'] == 'Missing bearer token.'
+    finally:
+        app.dependency_overrides.pop(get_db, None)
 
 
 def test_image_timeout_and_parallelism(setup, monkeypatch):
