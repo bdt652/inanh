@@ -96,3 +96,29 @@ test("configured absolute media host is allowed for next/image", () => {
   const config = load("next.config.ts", { NEXT_PUBLIC_MEDIA_BASE_URL: "https://cdn.example/media" }).default;
   assert.ok(config.images.remotePatterns.some((p) => p.hostname === "cdn.example" && p.pathname === "/media/**"));
 });
+
+test("banner and product images request high quality allowed by Next.js", () => {
+  const config = load("next.config.ts", env).default;
+  assert.ok(config.images.qualities?.includes(90), "quality 90 must be allowed by the optimizer");
+  for (const file of ["app/components/BannerSlider.tsx", "app/components/ProductGrid.tsx",
+    "app/san-pham/[slug]/ProductImageGallery.tsx"]) {
+    const source = ts.createSourceFile(file, fs.readFileSync(path.join(root, file), "utf8"),
+      ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    let count = 0;
+    function visit(node) {
+      if ((ts.isJsxSelfClosingElement(node) || ts.isJsxOpeningElement(node)) && node.tagName.getText(source) === "Image") {
+        count++;
+        const attributes = node.attributes.properties.filter(ts.isJsxAttribute);
+        const quality = attributes.find((attr) => attr.name.getText(source) === "quality");
+        assert.equal(quality?.initializer?.expression?.getText(source), "90", file);
+        if (file.includes("BannerSlider")) {
+          const sizes = attributes.find((attr) => attr.name.getText(source) === "sizes");
+          assert.equal(sizes?.initializer?.text, "100vw", "full-width banner must not advertise a 1200px cap");
+        }
+      }
+      ts.forEachChild(node, visit);
+    }
+    visit(source);
+    assert.ok(count > 0, file);
+  }
+});

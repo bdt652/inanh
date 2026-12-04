@@ -61,6 +61,7 @@ export default function ProductImageGallery({ productName, images }: ProductImag
             src={resolvedActiveImage}
             alt={productName}
             fill
+            quality={90}
             sizes="(min-width: 1280px) 720px, (min-width: 1024px) 60vw, 100vw"
             className="object-cover transition duration-300 group-hover:scale-[1.03]"
             priority={resolvedActiveImage === normalizedImages[0]}
@@ -91,6 +92,7 @@ export default function ProductImageGallery({ productName, images }: ProductImag
                 alt={`${productName} - ảnh ${index + 1}`}
                 width={128}
                 height={96}
+                quality={90}
                 className="h-20 w-24 object-cover md:h-24 md:w-32"
                 unoptimized={shouldSkipImageOptimization(imageUrl)}
               />

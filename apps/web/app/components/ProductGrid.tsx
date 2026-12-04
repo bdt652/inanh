@@ -75,6 +75,7 @@ function ProductCard({
             alt={item.title}
             width={640}
             height={420}
+            quality={90}
             sizes="(min-width: 1024px) 33vw, (min-width: 768px) 50vw, 100vw"
             className="h-full w-full rounded-none object-cover"
             unoptimized={item.image_url ? shouldSkipImageOptimization(item.image_url) : false}

@@ -111,7 +111,8 @@ export default function BannerSlider({ slides }: BannerSliderProps) {
               src={slide.img}
               alt={slide.alt}
               fill
-              sizes="(min-width: 1280px) 1200px, 100vw"
+              sizes="100vw"
+              quality={90}
               className="object-cover"
               priority={slideIndex === 0}
               fetchPriority={slideIndex === 0 ? "high" : "auto"}
